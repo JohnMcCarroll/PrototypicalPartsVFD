@@ -30,5 +30,16 @@ env.close()
 
 
 # Implement SAC with ProtoPNet critics
+from .ProtoPNet.model import PPNet
+from stable_baselines3 import SAC
+from stable_baselines3.sac.policies import CnnPolicy
+
+class ProtoSACPolicy(CnnPolicy):
+    critic: PPNet
+    critic_target: PPNet
+
 class ProtoSAC(SAC):
-    ...
+    """
+    Custom implementation of SAC with Prototypical Parts Network as critic models
+    """
+    policy: ProtoSACPolicy
