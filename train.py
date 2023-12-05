@@ -18,28 +18,211 @@ import numpy as np
 
 class CustomCritic(ContinuousCritic):
     def __init__(self, observation_space, action_space, net_arch, features_extractor_class, features_extractor_kwargs):
-        features_dim = 3 # TODO: what does this do?
         super(CustomCritic, self).__init__(
             observation_space, 
             action_space, 
             net_arch, 
             features_extractor_class(observation_space, **features_extractor_kwargs), 
-            features_dim, 
-            # normalize_images
+            3, # This sets input dimensions of an MLP critic used in parent class - not important
+            share_features_extractor = False
         )
-        
-        # Initialize PPNet with correct dimensions, replace this with the correct initialization as per your requirements
-        self.critic = construct_PPNet(base_architecture='resnet18', pretrained=True, img_size=96, prototype_shape=(2000, 512, 1, 1), num_classes=1)
-        self.critic2 = construct_PPNet(base_architecture='resnet18', pretrained=True, img_size=96, prototype_shape=(2000, 512, 1, 1), num_classes=1)
         # TODO: update num_classes to number of reward components
+        self.num_reward_components = 3
+
+        # Initialize PPNet with correct dimensions, replace this with the correct initialization as per your requirements
+        self.critic = construct_PPNet(base_architecture='resnet18', pretrained=False, img_size=96, prototype_shape=(30, 512, 1, 1), num_classes=self.num_reward_components)
+        self.critic2 = construct_PPNet(base_architecture='resnet18', pretrained=False, img_size=96, prototype_shape=(30, 512, 1, 1), num_classes=self.num_reward_components)
+        self.critic.cuda()
+        self.critic.cuda()
+        self.construct_optimizers()
+        self.count = -1
+
+    def construct_optimizers(self):
+        default_learning_rate = 3e-3
+        # define optimizers for critic 1
+        # from settings import joint_optimizer_lrs, joint_lr_step_size
+        joint_optimizer_specs = \
+        [{'params': self.critic.features.parameters(), 'lr': default_learning_rate, 'weight_decay': 1e-3}, # bias are now also being regularized
+        {'params': self.critic.add_on_layers.parameters(), 'lr': default_learning_rate, 'weight_decay': 1e-3},
+        {'params': self.critic.prototype_vectors, 'lr': default_learning_rate},
+        ]
+        self.critic_joint_optimizer = torch.optim.Adam(joint_optimizer_specs)
+        # joint_lr_scheduler = torch.optim.lr_scheduler.StepLR(joint_optimizer, step_size=5, gamma=0.1)
+
+        # from settings import warm_optimizer_lrs
+        warm_optimizer_specs = \
+        [{'params': self.critic.add_on_layers.parameters(), 'lr': default_learning_rate, 'weight_decay': 1e-3},
+        {'params': self.critic.prototype_vectors, 'lr': default_learning_rate},
+        ]
+        self.critic_warm_optimizer = torch.optim.Adam(warm_optimizer_specs)
+
+        # from settings import last_layer_optimizer_lr
+        last_layer_optimizer_specs = [{'params': self.critic.last_layer.parameters(), 'lr': default_learning_rate}]
+        self.critic_last_layer_optimizer = torch.optim.Adam(last_layer_optimizer_specs)
+
+
+        # define optimizers for critic 2
+        joint_optimizer_specs = \
+        [{'params': self.critic2.features.parameters(), 'lr': default_learning_rate, 'weight_decay': 1e-3}, # bias are now also being regularized
+        {'params': self.critic2.add_on_layers.parameters(), 'lr': default_learning_rate, 'weight_decay': 1e-3},
+        {'params': self.critic2.prototype_vectors, 'lr': default_learning_rate},
+        ]
+        self.critic2_joint_optimizer = torch.optim.Adam(joint_optimizer_specs)
+        # joint_lr_scheduler = torch.optim.lr_scheduler.StepLR(joint_optimizer, step_size=5, gamma=0.1)
+
+        # from settings import warm_optimizer_lrs
+        warm_optimizer_specs = \
+        [
+            {'params': self.critic2.add_on_layers.parameters(), 
+             'lr': default_learning_rate, 'weight_decay': 1e-3},
+            {'params': self.critic2.prototype_vectors, 
+             'lr': default_learning_rate}
+        ]
+        self.critic2_warm_optimizer = torch.optim.Adam(warm_optimizer_specs)
+
+        # from settings import last_layer_optimizer_lr
+        last_layer_optimizer_specs = [{'params': self.critic2.last_layer.parameters(), 'lr': default_learning_rate}]
+        self.critic2_last_layer_optimizer = torch.optim.Adam(last_layer_optimizer_specs)
 
     def forward(self, obs, actions):
-        # Extract features using PPNet
-        critic_logits, critic_min_distances = self.critic(obs)
-        critic_logits2, critic_min_distances2 = self.critic2(obs)
+        # Original obs shape: [256, 3, 96, 96]
+        obs_shape = obs.shape
 
+        # Reshape actions to [256, 3, 1, 1]
+        actions = actions.view(-1, 3, 1, 1)
+
+        # Expand actions to [256, 3, 96, 96]
+        actions_expanded = actions.expand(-1, -1, obs_shape[2], obs_shape[3])
+
+        # Concatenate obs and actions
+        input = torch.cat([obs, actions_expanded], dim=1)  # Resulting shape: [256, 6, 96, 96]
+
+        # Extract features using PPNet
+        critic_logits, critic_min_distances = self.critic(input)
+        critic_logits2, critic_min_distances2 = self.critic2(input)
+
+        # Store distances for backwards step
+        self.critic_min_distances = critic_min_distances
+        self.critic_min_distances2 = critic_min_distances2
+
+        # Return q value logits
         return critic_logits, critic_logits2
-        # TODO: WHAT TO DO W MIN DISTANCES?
+
+    def backward(self, q_values, target_q_values):
+        # calculate Q value MSE
+        mse_loss = 0.5 * sum(F.mse_loss(current_q, target_q_values) for current_q in q_values)
+        device = mse_loss.device
+        # calculate separation and cluster costs
+        max_dist = (self.critic.prototype_shape[1]
+                    * self.critic.prototype_shape[2]
+                    * self.critic.prototype_shape[3])
+
+        # prototypes_of_correct_class is a tensor of shape batch_size * num_prototypes
+        total_cluster_cost = torch.zeros([1]).to(device)
+        total_separation_cost = torch.zeros([1]).to(device)
+        total_l1 = torch.zeros([1]).to(device)
+        total_cluster_cost_2 = torch.zeros([1]).to(device)
+        total_separation_cost_2 = torch.zeros([1]).to(device)
+        total_l1_2 = torch.zeros([1]).to(device)
+        for reward_component_index in range(self.num_reward_components):
+            # critic 1
+            # calculate cluster cost
+            prototypes_of_correct_class = torch.t(self.critic.prototype_class_identity[:,reward_component_index]).cuda()
+            inverted_distances, _ = torch.max((max_dist - self.critic_min_distances) * prototypes_of_correct_class, dim=1)
+            cluster_cost = torch.mean(max_dist - inverted_distances)
+
+            # calculate separation cost
+            prototypes_of_wrong_class = 1 - prototypes_of_correct_class
+            inverted_distances_to_nontarget_prototypes, _ = \
+                torch.max((max_dist - self.critic_min_distances) * prototypes_of_wrong_class, dim=1)
+            separation_cost = torch.mean(max_dist - inverted_distances_to_nontarget_prototypes)
+
+            # calculate avg cluster cost
+            # TODO: why does ppnet code use dim=1 for prototypes_of_wrong_class tensor?
+            avg_separation_cost = \
+                torch.sum(self.critic_min_distances * prototypes_of_wrong_class, dim=1) / torch.sum(prototypes_of_wrong_class, dim=0)#, dim=1)
+            avg_separation_cost = torch.mean(avg_separation_cost)
+            
+            # TODO: look into l1 mask
+            # if use_l1_mask:
+            #     l1_mask = 1 - torch.t(model.module.prototype_class_identity).cuda()
+            #     l1 = (model.module.last_layer.weight * l1_mask).norm(p=1)
+            # else:
+            #     l1 = model.module.last_layer.weight.norm(p=1)
+            l1 = self.critic.last_layer.weight.norm(p=1)
+
+            # sum cost terms accross reward terms
+            total_cluster_cost = total_cluster_cost + cluster_cost
+            total_separation_cost = total_separation_cost + separation_cost
+            total_l1 = total_l1 + l1
+
+            # critic 2
+            # calculate cluster cost
+            prototypes_of_correct_class = torch.t(self.critic2.prototype_class_identity[:,reward_component_index]).cuda()
+            inverted_distances, _ = torch.max((max_dist - self.critic_min_distances) * prototypes_of_correct_class, dim=1)
+            cluster_cost = torch.mean(max_dist - inverted_distances)
+
+            # calculate separation cost
+            prototypes_of_wrong_class = 1 - prototypes_of_correct_class
+            inverted_distances_to_nontarget_prototypes, _ = \
+                torch.max((max_dist - self.critic_min_distances) * prototypes_of_wrong_class, dim=1)
+            separation_cost = torch.mean(max_dist - inverted_distances_to_nontarget_prototypes)
+
+            # calculate avg cluster cost
+            avg_separation_cost = \
+                torch.sum(self.critic_min_distances * prototypes_of_wrong_class, dim=1) / torch.sum(prototypes_of_wrong_class, dim=0)
+            avg_separation_cost = torch.mean(avg_separation_cost)
+            
+            # TODO: look into l1 mask
+            # if use_l1_mask:
+            #     l1_mask = 1 - torch.t(model.module.prototype_class_identity).cuda()
+            #     l1 = (model.module.last_layer.weight * l1_mask).norm(p=1)
+            # else:
+            #     l1 = model.module.last_layer.weight.norm(p=1)
+            l1 = self.critic2.last_layer.weight.norm(p=1)
+
+            # sum cost terms accross reward terms
+            total_cluster_cost_2 = total_cluster_cost_2 + cluster_cost
+            total_separation_cost_2 = total_separation_cost_2 + separation_cost
+            total_l1_2 = total_l1_2 + l1
+        
+        # compute gradient and perform backwards step (alternate which layers are training)*
+        # TODO: alternate layers trained*
+        loss = mse_loss + 0.8 * total_cluster_cost - 0.08 * total_separation_cost + 1e-4 * total_l1
+        loss2 = mse_loss + 0.8 * total_cluster_cost_2 - 0.08 * total_separation_cost_2 + 1e-4 * total_l1_2
+
+        # alternate layers trained based on number of times backwards called (based on increments of 5 gradient steps)
+        self.count += 1
+        # training_stage = self.count % 3 # TODO: phase which layers are trained based on training progress
+        training_stage = self.count % 2 # using just joint and last layer optimizers*
+
+        # TODO: add optimizer for training only feature layers*
+        if training_stage == 0:
+            # joint layers - train all layers
+            self.critic_joint_optimizer.zero_grad()
+            self.critic2_joint_optimizer.zero_grad()
+            loss.backward(retain_graph=True)
+            loss2.backward()
+            self.critic_joint_optimizer.step()
+            self.critic2_joint_optimizer.step()
+        elif training_stage == 1:
+            # last layer training
+            self.critic_last_layer_optimizer.zero_grad()
+            self.critic2_last_layer_optimizer.zero_grad()
+            loss.backward(retain_graph=True)
+            loss2.backward()
+            self.critic_last_layer_optimizer.step()
+            self.critic2_last_layer_optimizer.step()
+        elif training_stage == 2:
+            # warm up layers - all but features (this is based on pretrained models...)
+            self.critic_warm_optimizer.zero_grad()
+            self.critic2_warm_optimizer.zero_grad()
+            loss.backward(retain_graph=True)
+            loss2.backward()
+            self.critic_warm_optimizer.step()
+            self.critic2_warm_optimizer.step()
+
+
 
 
 class CustomSACPolicy(SACPolicy):
@@ -52,7 +235,6 @@ class CustomSACPolicy(SACPolicy):
             **self.optimizer_kwargs,
         )
         self.critic = self.make_critic()
-        # self.critic = self.make_critic(features_extractor=None)
         critic_parameters = list(self.critic.parameters())
         self.critic.optimizer = self.optimizer_class(
             critic_parameters,
@@ -64,7 +246,6 @@ class CustomSACPolicy(SACPolicy):
         self.critic_target.set_training_mode(False)
 
     def make_critic(self):
-        # net_arch = self._get_net_arch()
         return CustomCritic(
             self.observation_space,
             self.action_space,
@@ -141,8 +322,26 @@ class ProtoSAC(SAC):
 
                 # TODO: need wrapper for replay_data?
                 # TODO: normalize obs?
-                next_q_values = th.cat(self.critic_target(replay_data.next_observations.float(), next_actions), dim=1)
-                next_q_values, _ = th.min(next_q_values, dim=1, keepdim=True)
+
+
+                # take the minimum of the q value component sums for each MDP state in trainin batch
+                next_q_values1, next_q_values2 = self.critic_target(replay_data.next_observations.float(), next_actions)
+
+                # Compute row-wise sums
+                sums_a = next_q_values1.sum(dim=1, keepdim=True)  # Shape: [256, 1]
+                sums_b = next_q_values2.sum(dim=1, keepdim=True)  # Shape: [256, 1]
+
+                # Compare sums and create a mask for selection
+                mask = sums_a < sums_b  # Shape: [256, 1]
+
+                # Expand mask to match the shape of the tensors
+                mask_expanded = mask.expand_as(next_q_values1)  # Shape: [256, 3]
+
+                # Use the mask to select elements
+                next_q_values = torch.where(mask_expanded, next_q_values1, next_q_values2)  # Shape: [256, 3]
+
+                # next_q_values = th.cat(self.critic_target(replay_data.next_observations.float(), next_actions), dim=1)
+                # next_q_values, _ = th.min(next_q_values, dim=1, keepdim=True)   # TODO: ensure minimums of compound reward are taken
 
                 # add entropy term
                 next_q_values = next_q_values - ent_coef * next_log_prob.reshape(-1, 1)
@@ -153,15 +352,18 @@ class ProtoSAC(SAC):
             # using action from the replay buffer
             current_q_values = self.critic(replay_data.observations.float(), replay_data.actions)
 
-            # Compute critic loss
-            critic_loss = 0.5 * sum(F.mse_loss(current_q, target_q_values) for current_q in current_q_values)
-            assert isinstance(critic_loss, th.Tensor)  # for type checker
-            critic_losses.append(critic_loss.item())  # type: ignore[union-attr]
+            # # Compute critic loss
+            # critic_loss = 0.5 * sum(F.mse_loss(current_q, target_q_values) for current_q in current_q_values)
+            # assert isinstance(critic_loss, th.Tensor)  # for type checker
+            # critic_losses.append(critic_loss.item())  # type: ignore[union-attr]
 
-            # Optimize the critic
-            self.critic.optimizer.zero_grad()
-            critic_loss.backward()
-            self.critic.optimizer.step()
+            # # Optimize the critic
+            # self.critic.optimizer.zero_grad()
+            # critic_loss.backward()
+            # self.critic.optimizer.step()
+
+            # train critic
+            self.critic.backward(current_q_values, target_q_values)
 
             # Compute actor loss
             # Alternative: actor_loss = th.mean(log_prob - qf1_pi)
@@ -206,11 +408,11 @@ env = DummyVecEnv([make_env])
 env = VecTransposeImage(env)
 
 # Initialize the SAC model with a CNN policy
-# example_model = SAC("CnnPolicy", env, verbose=1)
+# model = SAC("CnnPolicy", env, verbose=1)
 model = ProtoSAC(CustomSACPolicy, env, verbose=1)
 
 # Training
-time_steps = 50000  # Adjust based on computational resources
+time_steps = 5000  # Adjust based on computational resources
 model.learn(total_timesteps=time_steps)
 
 # Save the model
