@@ -82,6 +82,14 @@ def evaluate_policy(
     current_rewards = np.zeros(n_envs)
     current_lengths = np.zeros(n_envs, dtype="int")
     observations = env.reset()
+    # NEW: Set up default reward components for each enviornment
+    reward_component_default = {
+            "time": 0.0,
+            "movement": 0.0,
+            "new_tile": 0.0,
+            "out_of_bounds": 0.0
+    }
+    reward_components_list = [reward_component_default]*n_envs
     states = None
     episode_starts = np.ones((env.num_envs,), dtype=bool)
     while (episode_counts < episode_count_targets).any():
@@ -101,6 +109,12 @@ def evaluate_policy(
                 done = dones[i]
                 info = infos[i]
                 episode_starts[i] = done
+                
+                # NEW: Update the decomposed step rewards for each enviornment
+                reward_components = reward_components_list[i]
+                for label in info.keys():
+                    if label in reward_component_default.keys():
+                        reward_components[label] += info[label]
 
                 if callback is not None:
                     callback(locals(), globals())
@@ -132,8 +146,14 @@ def evaluate_policy(
 
     mean_reward = np.mean(episode_rewards)
     std_reward = np.std(episode_rewards)
+    # NEW: Take average reward across all enviornments
+    reward_components_average = reward_component_default
+    for reward_components_env in reward_components_list:
+        for label in reward_components_env.keys():
+            reward_components_average[label] += reward_components_env[label]
     if reward_threshold is not None:
         assert mean_reward > reward_threshold, "Mean reward below threshold: " f"{mean_reward:.2f} < {reward_threshold:.2f}"
     if return_episode_rewards:
         return episode_rewards, episode_lengths
-    return mean_reward, std_reward
+    # NEW: Return the average of the decomposed rewards along weith the mean and standard deviation
+    return mean_reward, std_reward, reward_components_average
