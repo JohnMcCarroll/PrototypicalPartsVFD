@@ -4,7 +4,8 @@ from stable_baselines3 import SAC
 from stable_baselines3.common.vec_env import SubprocVecEnv
 from ProtoPSAC import ProtoSAC, CustomSACPolicy
 from car_racing import CarRacingVFD
-
+from evaluation import evaluate_policy
+import matplotlib.pyplot as plt
 # Train SAC on Car Racing environment
 
 def make_env(render=None):
@@ -65,13 +66,32 @@ def train():
             model.save(algorithm_name)
 
             # Evaluation
-            # model = ProtoSAC.load("sac_carracing_model_15000", env=env)
-            # model = SAC.load("sac_carracing_model_100000", env=env)
-            # eval_seeds = [93, 122, 854]
-            # for eval_seed in eval_seeds:
-            # test_env.seed(eval_seed)
-            # reward = evaluate_policy(model, test_env, n_eval_episodes=1) #, render=True)
-            print(f"EVAL REWARD FOR {algorithm_name}")
+            model = ProtoSAC.load("sac_carracing_model_15000", env=env)
+            model = SAC.load("sac_carracing_model_100000", env=env)
+            eval_seeds = [93, 122, 854]
+            time_steps_list = []
+            rewards_list = []
+            for eval_seed in eval_seeds:
+                test_env.seed(eval_seed)
+                rewards_env = []
+                for _ in range(0, time_steps, 100000):
+                    rewards = evaluate_policy(model, test_env, n_eval_episodes=5)[0] #, render=True)
+                    rewards_env.append(rewards)
+                    print(f"EVAL REWARD WITH SEED {eval_seed}")
+                    print(rewards_env)
+
+                time_steps_list.append(list(range(0, time_steps, 100000)))
+                rewards_list.append(rewards_env)
+
+            for i in range(len(eval_seeds)):
+                plt.plot(time_steps[i], rewards_list[i], label = f"Eval seed {eval_seeds[i]}")
+
+            plt.xlabel("Number of environment interactions")
+            plt.ylabel("success")
+            plt.title("Number of Environment Interactions vs Success")
+            plt.legend()
+            plt.show()
+
             # print(reward)
 
             # store data
@@ -86,18 +106,16 @@ def train():
 if __name__ == '__main__':
     train()
 
-
-
 # ramprasad plots
 # time_steps= 5000
 # time_steps_list = []
 # rewards_list = []
 # eval_seeds = [93, 100, 134]
+# env = make_env()
 # for eval_seed in eval_seeds:
 #     env.seed(eval_seed)
 #     rewards_env = []
-#     for time_step in range(time_steps):
-
+#     for time_step in range(0,time_steps, 100000):
 #         rewards = evaluate_policy(model, env, n_eval_episodes=5) #, render=True)
 #         rewards_env.append(rewards)
 #         print(f"EVAL REWARD WITH SEED {eval_seed}")
