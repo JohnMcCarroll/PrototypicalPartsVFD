@@ -3,3 +3,4 @@ gymnasium[box2d]
 stable_baselines3
 torch
 numpy
+pandas

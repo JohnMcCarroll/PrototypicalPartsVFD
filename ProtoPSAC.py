@@ -28,7 +28,7 @@ class CustomCritic(ContinuousCritic):
             share_features_extractor = False
         )
         # TODO: update num_classes to number of reward components
-        self.num_reward_components = 3
+        self.num_reward_components = 4
 
         # Initialize PPNet with correct dimensions, replace this with the correct initialization as per your requirements
         self.critic = construct_PPNet(base_architecture='resnet18', pretrained=False, img_size=96, prototype_shape=(30, 512, 1, 1), num_classes=self.num_reward_components)
@@ -51,16 +51,20 @@ class CustomCritic(ContinuousCritic):
         # joint_lr_scheduler = torch.optim.lr_scheduler.StepLR(joint_optimizer, step_size=5, gamma=0.1)
 
         # from settings import warm_optimizer_lrs
+        # warm_optimizer_specs = \
+        # [{'params': self.critic.add_on_layers.parameters(), 'lr': default_learning_rate, 'weight_decay': 1e-3},
+        # {'params': self.critic.prototype_vectors, 'lr': default_learning_rate},
+        # ]
         warm_optimizer_specs = \
-        [{'params': self.critic.add_on_layers.parameters(), 'lr': default_learning_rate, 'weight_decay': 1e-3},
-        {'params': self.critic.prototype_vectors, 'lr': default_learning_rate},
+        [
+            {'params': self.critic2.features.parameters(), 
+             'lr': default_learning_rate, 'weight_decay': 1e-3},
         ]
         self.critic_warm_optimizer = torch.optim.Adam(warm_optimizer_specs)
 
         # from settings import last_layer_optimizer_lr
         last_layer_optimizer_specs = [{'params': self.critic.last_layer.parameters(), 'lr': default_learning_rate}]
         self.critic_last_layer_optimizer = torch.optim.Adam(last_layer_optimizer_specs)
-
 
         # define optimizers for critic 2
         joint_optimizer_specs = \
@@ -74,10 +78,9 @@ class CustomCritic(ContinuousCritic):
         # from settings import warm_optimizer_lrs
         warm_optimizer_specs = \
         [
-            {'params': self.critic2.add_on_layers.parameters(), 
+            # {'params': self.critic2.add_on_layers.parameters(), 
+            {'params': self.critic2.features.parameters(), 
              'lr': default_learning_rate, 'weight_decay': 1e-3},
-            {'params': self.critic2.prototype_vectors, 
-             'lr': default_learning_rate}
         ]
         self.critic2_warm_optimizer = torch.optim.Adam(warm_optimizer_specs)
 
@@ -194,19 +197,26 @@ class CustomCritic(ContinuousCritic):
 
         # alternate layers trained based on number of times backwards called (based on increments of 5 gradient steps)
         self.count += 1
-        # training_stage = self.count % 3 # TODO: phase which layers are trained based on training progress
-        training_stage = self.count % 2 # using just joint and last layer optimizers*
+        training_stage = self.count % 9000 # using just joint and last layer optimizers*
 
-        # TODO: add optimizer for training only feature layers*
-        if training_stage == 0:
-            # joint layers - train all layers
+        # TODO: optimal scheduling of training stages for PPNet layers is an open research question
+        if training_stage < 3000:
+            # 'warm up' feature layers - original PPNet code used pretrained models
+            self.critic_warm_optimizer.zero_grad()
+            self.critic2_warm_optimizer.zero_grad()
+            loss.backward(retain_graph=True)
+            loss2.backward()
+            self.critic_warm_optimizer.step()
+            self.critic2_warm_optimizer.step()
+        elif training_stage < 6000 and training_stage >= 3000:
+            # joint layers - train all layers but the last linear layer
             self.critic_joint_optimizer.zero_grad()
             self.critic2_joint_optimizer.zero_grad()
             loss.backward(retain_graph=True)
             loss2.backward()
             self.critic_joint_optimizer.step()
             self.critic2_joint_optimizer.step()
-        elif training_stage == 1:
+        else:
             # last layer training
             self.critic_last_layer_optimizer.zero_grad()
             self.critic2_last_layer_optimizer.zero_grad()
@@ -214,14 +224,6 @@ class CustomCritic(ContinuousCritic):
             loss2.backward()
             self.critic_last_layer_optimizer.step()
             self.critic2_last_layer_optimizer.step()
-        elif training_stage == 2:
-            # warm up layers - all but features (this is based on pretrained models...)
-            self.critic_warm_optimizer.zero_grad()
-            self.critic2_warm_optimizer.zero_grad()
-            loss.backward(retain_graph=True)
-            loss2.backward()
-            self.critic_warm_optimizer.step()
-            self.critic2_warm_optimizer.step()
 
 
 class CustomSACPolicy(SACPolicy):
