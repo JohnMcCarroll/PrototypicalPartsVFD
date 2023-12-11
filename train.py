@@ -46,12 +46,13 @@ def train():
     for i in range(2):
         total_training_steps = 0
         model = None
-        if i == 0:
-            model = SAC("CnnPolicy", env, verbose=1, device="cuda")
-            # model = SAC.load("sac_carracing_model_1400000", env=env)
-            # total_training_steps = 1400000
-        if i == 1:
-            model = ProtoSAC(CustomSACPolicy, env, verbose=1, device="cuda")
+        # if i == 0:
+        #     model = SAC("CnnPolicy", env, verbose=1, device="cuda")
+        #     # model = SAC.load("sac_carracing_model_1400000", env=env)
+        #     # total_training_steps = 1400000
+        # if i == 1:
+        #     model = ProtoSAC(CustomSACPolicy, env, verbose=1, device="cuda")
+        model = ProtoSAC(CustomSACPolicy, env, verbose=1, device="cuda")
 
         env.seed(training_seed)
         test_env.seed(eval_seed)
@@ -62,35 +63,35 @@ def train():
 
             # Save the model
             algorithm_name = "proto" if isinstance(model, ProtoSAC) else ""
-            algorithm_name = algorithm_name + f"sac_carracing_v3_model_{total_training_steps}"
+            algorithm_name = algorithm_name + f"sac_carracing_model_{total_training_steps}"
             model.save(algorithm_name)
 
             # Evaluation
-            model = ProtoSAC.load("sac_carracing_model_15000", env=env)
-            model = SAC.load("sac_carracing_model_100000", env=env)
+            # model = ProtoSAC.load("sac_carracing_model_15000", env=env)
+            # model = SAC.load("sac_carracing_model_100000", env=env)
             eval_seeds = [93, 122, 854]
             time_steps_list = []
             rewards_list = []
-            for eval_seed in eval_seeds:
-                test_env.seed(eval_seed)
-                rewards_env = []
-                for _ in range(0, time_steps, 100000):
-                    rewards = evaluate_policy(model, test_env, n_eval_episodes=5)[0] #, render=True)
-                    rewards_env.append(rewards)
-                    print(f"EVAL REWARD WITH SEED {eval_seed}")
-                    print(rewards_env)
+            # for eval_seed in eval_seeds:
+            #     test_env.seed(eval_seed)
+            #     rewards_env = []
+            #     for _ in range(0, time_steps, 100000):
+            #         rewards = evaluate_policy(model, test_env, n_eval_episodes=5)[0] #, render=True)
+            #         rewards_env.append(rewards)
+            #         print(f"EVAL REWARD WITH SEED {eval_seed}")
+            #         print(rewards_env)
 
-                time_steps_list.append(list(range(0, time_steps, 100000)))
-                rewards_list.append(rewards_env)
+            #     time_steps_list.append(list(range(0, time_steps, 100000)))
+            #     rewards_list.append(rewards_env)
 
-            for i in range(len(eval_seeds)):
-                plt.plot(time_steps[i], rewards_list[i], label = f"Eval seed {eval_seeds[i]}")
+            # for i in range(len(eval_seeds)):
+            #     plt.plot(time_steps[i], rewards_list[i], label = f"Eval seed {eval_seeds[i]}")
 
-            plt.xlabel("Number of environment interactions")
-            plt.ylabel("success")
-            plt.title("Number of Environment Interactions vs Success")
-            plt.legend()
-            plt.show()
+            # plt.xlabel("Number of environment interactions")
+            # plt.ylabel("success")
+            # plt.title("Number of Environment Interactions vs Success")
+            # plt.legend()
+            # plt.show()
 
             # print(reward)
 

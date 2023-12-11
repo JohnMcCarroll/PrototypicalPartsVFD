@@ -1,4 +1,5 @@
 import gymnasium as gym
+from gymnasium import spaces
 from stable_baselines3 import SAC
 from stable_baselines3.common.vec_env import DummyVecEnv, VecTransposeImage
 from ProtoPNet.model import PPNet, construct_PPNet
@@ -14,6 +15,122 @@ import torch as th
 from torch.nn import functional as F
 from stable_baselines3.common.utils import get_parameters_by_name, polyak_update
 import numpy as np
+
+from typing import List, Dict, Any
+from stable_baselines3.common.buffers import ReplayBuffer
+
+import io
+import pathlib
+import sys
+import time
+import warnings
+from copy import deepcopy
+from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, Union
+
+import numpy as np
+import torch as th
+from gymnasium import spaces
+
+from stable_baselines3.common.base_class import BaseAlgorithm
+from stable_baselines3.common.buffers import DictReplayBuffer, ReplayBuffer
+from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.noise import ActionNoise, VectorizedActionNoise
+from stable_baselines3.common.policies import BasePolicy
+from stable_baselines3.common.save_util import load_from_pkl, save_to_pkl
+from stable_baselines3.common.type_aliases import GymEnv, MaybeCallback, RolloutReturn, Schedule, TrainFreq, TrainFrequencyUnit
+from stable_baselines3.common.utils import safe_mean, should_collect_more_steps
+from stable_baselines3.common.vec_env import VecEnv
+from stable_baselines3.her.her_replay_buffer import HerReplayBuffer
+from stable_baselines3.common.vec_env import VecNormalize
+from stable_baselines3.common.type_aliases import (
+    DictReplayBufferSamples,
+    DictRolloutBufferSamples,
+    ReplayBufferSamples,
+    RolloutBufferSamples,
+)
+from typing import Any, Callable, Dict, List, NamedTuple
+
+class ReplayBufferSamples(NamedTuple):
+    observations: th.Tensor
+    actions: th.Tensor
+    next_observations: th.Tensor
+    dones: th.Tensor
+    rewards: th.Tensor
+    decomposed_rewards: th.Tensor
+
+class DVFReplayBuffer(ReplayBuffer):
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        num_reward_components = 4
+        self.infos = np.zeros((self.buffer_size, self.n_envs, num_reward_components), dtype=np.float32)
+
+    def add(
+        self,
+        obs: np.ndarray,
+        next_obs: np.ndarray,
+        action: np.ndarray,
+        reward: np.ndarray,
+        done: np.ndarray,
+        infos: List[Dict[str, Any]],
+    ) -> None:
+        # Reshape needed when using multiple envs with discrete observations
+        # as numpy cannot broadcast (n_discrete,) to (n_discrete, 1)
+        if isinstance(self.observation_space, spaces.Discrete):
+            obs = obs.reshape((self.n_envs, *self.obs_shape))
+            next_obs = next_obs.reshape((self.n_envs, *self.obs_shape))
+
+        # Reshape to handle multi-dim and discrete action spaces, see GH #970 #1392
+        action = action.reshape((self.n_envs, self.action_dim))
+
+        # Copy to avoid modification by reference
+        self.observations[self.pos] = np.array(obs).copy()
+
+        if self.optimize_memory_usage:
+            self.observations[(self.pos + 1) % self.buffer_size] = np.array(next_obs).copy()
+        else:
+            self.next_observations[self.pos] = np.array(next_obs).copy()
+
+        self.actions[self.pos] = np.array(action).copy()
+        self.rewards[self.pos] = np.array(reward).copy()
+        self.dones[self.pos] = np.array(done).copy()
+
+        if self.handle_timeout_termination:
+            self.timeouts[self.pos] = np.array([info.get("TimeLimit.truncated", False) for info in infos])
+
+
+        # add DVF from info to replay buffer
+        keys = ["time", "movement", "new_tile", "out_of_bounds"]
+        reward_components_dict = infos[0].copy()
+        reward_components = np.array([reward_components_dict[k] for k in keys], dtype=np.float32)
+        self.infos[self.pos] = reward_components
+
+
+        self.pos += 1
+        if self.pos == self.buffer_size:
+            self.full = True
+            self.pos = 0
+
+    def _get_samples(self, batch_inds: np.ndarray, env: Optional[VecNormalize] = None) -> ReplayBufferSamples:
+        # Sample randomly the env idx
+        env_indices = np.random.randint(0, high=self.n_envs, size=(len(batch_inds),))
+
+        if self.optimize_memory_usage:
+            next_obs = self._normalize_obs(self.observations[(batch_inds + 1) % self.buffer_size, env_indices, :], env)
+        else:
+            next_obs = self._normalize_obs(self.next_observations[batch_inds, env_indices, :], env)
+
+        data = (
+            self._normalize_obs(self.observations[batch_inds, env_indices, :], env),
+            self.actions[batch_inds, env_indices, :],
+            next_obs,
+            # Only use dones that are not due to timeouts
+            # deactivated by default (timeouts is initialized as an array of False)
+            (self.dones[batch_inds, env_indices] * (1 - self.timeouts[batch_inds, env_indices])).reshape(-1, 1),
+            self._normalize_reward(self.rewards[batch_inds, env_indices].reshape(-1, 1), env),
+            self.infos[batch_inds, env_indices, :]
+        )
+        return ReplayBufferSamples(*tuple(map(self.to_torch, data)))
 
 # Implement SAC with ProtoPNet critics
 
@@ -31,8 +148,8 @@ class CustomCritic(ContinuousCritic):
         self.num_reward_components = 4
 
         # Initialize PPNet with correct dimensions, replace this with the correct initialization as per your requirements
-        self.critic = construct_PPNet(base_architecture='resnet18', pretrained=False, img_size=96, prototype_shape=(30, 512, 1, 1), num_classes=self.num_reward_components)
-        self.critic2 = construct_PPNet(base_architecture='resnet18', pretrained=False, img_size=96, prototype_shape=(30, 512, 1, 1), num_classes=self.num_reward_components)
+        self.critic = construct_PPNet(base_architecture='resnet18', pretrained=False, img_size=96, prototype_shape=(self.num_reward_components*10, 512, 1, 1), num_classes=self.num_reward_components)
+        self.critic2 = construct_PPNet(base_architecture='resnet18', pretrained=False, img_size=96, prototype_shape=(self.num_reward_components*10, 512, 1, 1), num_classes=self.num_reward_components)
         self.critic.cuda()
         self.critic.cuda()
         self.construct_optimizers()
@@ -270,6 +387,21 @@ class ProtoSAC(SAC):
     critic: CustomCritic
     critic_target: CustomCritic
 
+    def __init__(
+        self,
+        policy: Union[str, Type[SACPolicy]],
+        env: Union[GymEnv, str],
+        **kwargs
+    ):
+        if "replay_buffer_class" in kwargs:
+            del kwargs["replay_buffer_class"]
+        super().__init__(
+            policy,
+            env,
+            **kwargs,
+            replay_buffer_class=DVFReplayBuffer,
+        )
+
     def train(self, gradient_steps: int, batch_size: int = 64) -> None:
         # Switch to train mode (this affects batch norm / dropout)
         self.policy.set_training_mode(True)
@@ -346,7 +478,9 @@ class ProtoSAC(SAC):
                 # add entropy term
                 next_q_values = next_q_values - ent_coef * next_log_prob.reshape(-1, 1)
                 # td error + entropy term
-                target_q_values = replay_data.rewards + (1 - replay_data.dones) * self.gamma * next_q_values
+
+                # use decomposed rewards to calculate target q values
+                target_q_values = replay_data.decomposed_rewards + (1 - replay_data.dones) * self.gamma * next_q_values
 
             # Get current Q-values estimates for each critic network
             # using action from the replay buffer

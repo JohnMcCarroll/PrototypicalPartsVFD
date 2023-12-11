@@ -142,7 +142,7 @@ env = VecTransposeImage(env)
 # env = VecMonitor(env)
 
 
-sac_model_v3_500k = SAC.load("sac_carracing_v3_model_200000", env=env)
+sac_model_v3_500k = SAC.load("sac_carracing_v3_model_100000", env=env)
 
 # # Run an evaluation episode
 # obs = env.reset()
