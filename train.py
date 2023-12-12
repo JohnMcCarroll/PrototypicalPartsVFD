@@ -147,8 +147,7 @@ def train():
     env.close()
 
 if __name__ == '__main__':
-    #train()
-    evalFromFile('sac_carracing_v3_model_1000',2,100,2)
+    train()
 
 # ramprasad plots
 # time_steps= 5000
