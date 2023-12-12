@@ -20,6 +20,48 @@ def make_env(render=None):
         return env
     return _init
 
+def evalFromFile(model_filename, eval_iterations, time_step, eval_seed):
+    num_envs = 8
+    envs = [make_env() for i in range(num_envs)]
+    env = SubprocVecEnv(envs)
+    env = VecTransposeImage(env)
+
+    # TODO - Add list of timesteps to this
+    data = {
+        "model": [],
+        "reward": [],
+        "timesteps": [],
+        "decomposed_rewards": [],
+    }
+
+    env.seed(eval_seed)
+    model = SAC.load(model_filename, env=env)
+
+    time_steps_list = []
+    rewards_list = []
+    total_eval_steps = 0
+
+    for _ in range(eval_iterations):
+        total_eval_steps += time_step
+
+        model = SAC.load(model_filename, env=env)
+        rewards_env = []
+        rewards = evaluate_policy(model, env, n_eval_episodes=5)[0] #, render=True)
+        rewards_env.append(rewards)
+        print(f"EVAL REWARD WITH SEED {eval_seed}")
+        print(rewards_env)
+
+        time_steps_list.append(total_eval_steps)
+        rewards_list.append(rewards_env)
+
+        plt.plot(time_steps_list, rewards_list, label = f"Eval seed {eval_seed}")
+
+    plt.xlabel("Number of environment interactions")
+    plt.ylabel("Reward Value")
+    plt.title("Number of Environment Interactions vs Reward Value")
+    plt.legend()
+    plt.show()
+
 def train():
     num_envs = 8
     envs = [make_env() for i in range(num_envs)]
@@ -105,7 +147,8 @@ def train():
     env.close()
 
 if __name__ == '__main__':
-    train()
+    #train()
+    evalFromFile('sac_carracing_v3_model_1000',2,100,2)
 
 # ramprasad plots
 # time_steps= 5000
