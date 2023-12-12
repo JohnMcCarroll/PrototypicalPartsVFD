@@ -4,7 +4,9 @@ import matplotlib.pyplot as plt
 
 
 with open('results.pkl', 'rb') as f:
-    os.mkdir('./graphs')
+    dir = './graphs'
+    if not os.path.exists(dir):
+        os.mkdir(dir)
     data = pickle.load(f)
 
     x = [100000,200000,300000,400000]
@@ -17,7 +19,7 @@ with open('results.pkl', 'rb') as f:
     
 
     def plot(x, y, label):
-        plt.plot(x, reward_total, label = label)
+        plt.plot(x, y, label = label)
         plt.xlabel("Number of environment interactions")
         plt.ylabel("Reward Value")
         plt.title("Number of Environment Interactions vs "+label)
