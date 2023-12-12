@@ -49,6 +49,28 @@ from stable_baselines3.common.type_aliases import (
     RolloutBufferSamples,
 )
 from typing import Any, Callable, Dict, List, NamedTuple
+import matplotlib as plt
+import matplotlib.patches as patches
+
+
+def map_to_x_y(index):
+    # index should be from 0-8
+    if index in [0,1,2]:
+        y = 64
+    elif index in [3,4,5]:
+        y = 32
+    elif index in [6,7,8]:
+        y = 0
+    
+    if index in [0,3,6]:
+        x = 0
+    elif index in [1,4,7]:
+        x = 32
+    elif index in [2,5,8]:
+        x = 64
+    
+    return x,y
+
 
 class ReplayBufferSamples(NamedTuple):
     observations: th.Tensor
@@ -154,6 +176,7 @@ class CustomCritic(ContinuousCritic):
         self.critic.cuda()
         self.construct_optimizers()
         self.count = -1
+        self.prototype_impact = None
 
     def construct_optimizers(self):
         default_learning_rate = 3e-3
@@ -225,6 +248,7 @@ class CustomCritic(ContinuousCritic):
         # Store distances for backwards step
         self.critic_min_distances = critic_min_distances
         self.critic_min_distances2 = critic_min_distances2
+        self.prototype_impact = self.critic_min_distances
 
         # Return q value logits
         return critic_logits, critic_logits2
@@ -342,6 +366,54 @@ class CustomCritic(ContinuousCritic):
             self.critic_last_layer_optimizer.step()
             self.critic2_last_layer_optimizer.step()
 
+    def visualize_prototype_impact(self, obs):
+        # Define colors for the top 3 boxes
+        colors = ['red', 'green', 'blue', 'yellow']
+        labels = ["time", "movement", "new_tile", "out_of_bounds"]
+        handles = []
+
+        # Visualize bounding boxes based on the impact of prototypes
+        if self.prototype_impact is not None:
+            # # Choose a threshold to determine which prototypes have a significant impact
+            # threshold = 0.5
+            # impactful_prototypes = (self.prototype_impact > threshold).nonzero()
+
+            # Visualize bounding boxes
+            plt.pyplot.figure()
+            plt.pyplot.imshow(obs[0].permute(1, 2, 0).cpu().numpy().astype(np.int32))
+            
+            # get prototype locations
+            location_indices = self.critic.prototype_distance_indices
+            distances = self.critic_min_distances
+            classes = self.critic.prototype_class_identity
+
+            # get top 3 most similar prototypes
+            dist_values, dist_indices = torch.topk(distances, k=3, largest=False, sorted=True)
+            for i in range(3):
+                # visualize top 3 boxes
+                index = dist_indices[0][i]
+                class_vec = classes[index]
+                location = location_indices[0][index].item() # index of most similar subtensor from 3x3 feature space
+
+                label_index = np.argmax(class_vec)
+
+                # get upper left coords of bounding box
+                x,y = map_to_x_y(location)
+
+                # Correct the bounding box creation using x and y coordinates
+                # prototype_location = self.critic.prototype_locations[prototype_index]
+                box_size = 32
+                rect = plt.pyplot.Rectangle((x,y),
+                                    box_size, box_size,
+                                    linewidth=2, edgecolor=colors[label_index], facecolor='none')
+                plt.pyplot.gca().add_patch(rect)
+
+                # Create a custom legend
+                
+                handles.append(patches.Patch(color=colors[label_index], label=labels[label_index]))
+            plt.pyplot.legend(handles=handles)
+
+            plt.pyplot.show()
 
 class CustomSACPolicy(SACPolicy):
     def _build(self, lr_schedule):
@@ -526,3 +598,39 @@ class ProtoSAC(SAC):
         self.logger.record("train/critic_loss", np.mean(critic_losses))
         if len(ent_coef_losses) > 0:
             self.logger.record("train/ent_coef_loss", np.mean(ent_coef_losses))
+
+
+
+
+
+
+def plot_training_progress(actor_losses, critic_losses, ent_coefs):
+    plt.figure(figsize=(12, 8))
+
+    # Plot actor loss
+    plt.subplot(3, 1, 1)
+    plt.plot(actor_losses, label='Actor Loss')
+    plt.title('Actor Loss Over Training Steps')
+    plt.xlabel('Training Steps')
+    plt.ylabel('Actor Loss')
+    plt.legend()
+
+    # Plot critic loss
+    plt.subplot(3, 1, 2)
+    plt.plot(critic_losses, label='Critic Loss')
+    plt.title('Critic Loss Over Training Steps')
+    plt.xlabel('Training Steps')
+    plt.ylabel('Critic Loss')
+    plt.legend()
+
+    # Plot entropy coefficient
+    plt.subplot(3, 1, 3)
+    plt.plot(ent_coefs, label='Entropy Coefficient')
+    plt.title('Entropy Coefficient Over Training Steps')
+    plt.xlabel('Training Steps')
+    plt.ylabel('Entropy Coefficient')
+    plt.legend()
+
+    plt.tight_layout()
+    plt.show()
+
