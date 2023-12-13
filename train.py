@@ -6,6 +6,7 @@ from ProtoPSAC import ProtoSAC, CustomSACPolicy
 from car_racing import CarRacingVFD
 from evaluation import evaluate_policy
 import matplotlib.pyplot as plt
+import pandas as pd
 # Train SAC on Car Racing environment
 
 def make_env(render=None):
@@ -20,12 +21,7 @@ def make_env(render=None):
         return env
     return _init
 
-def evalFromFile(model_filename, eval_iterations, time_step, eval_seed):
-    num_envs = 8
-    envs = [make_env() for i in range(num_envs)]
-    env = SubprocVecEnv(envs)
-    env = VecTransposeImage(env)
-
+def evalFromFile(model_filenames, eval_iterations, time_step, eval_seed):
     # TODO - Add list of timesteps to this
     data = {
         "model": [],
@@ -33,34 +29,49 @@ def evalFromFile(model_filename, eval_iterations, time_step, eval_seed):
         "timesteps": [],
         "decomposed_rewards": [],
     }
+    for model_file in model_filenames:
+        num_envs = 1
+        envs = [make_env() for i in range(num_envs)]
+        env = SubprocVecEnv(envs)
+        env = VecTransposeImage(env)
 
-    env.seed(eval_seed)
-    model = SAC.load(model_filename, env=env)
+        
 
-    time_steps_list = []
-    rewards_list = []
-    total_eval_steps = 0
+        env.seed(eval_seed)
+        # model = SAC.load(model_filename, env=env)
+        model = ProtoSAC.load(model_file, env=env)
 
-    for _ in range(eval_iterations):
-        total_eval_steps += time_step
 
-        model = SAC.load(model_filename, env=env)
-        rewards_env = []
-        rewards = evaluate_policy(model, env, n_eval_episodes=5)[0] #, render=True)
-        rewards_env.append(rewards)
-        print(f"EVAL REWARD WITH SEED {eval_seed}")
-        print(rewards_env)
+        time_steps_list = []
+        rewards_list = []
+        total_eval_steps = 0
 
-        time_steps_list.append(total_eval_steps)
-        rewards_list.append(rewards_env)
+        for _ in range(eval_iterations):
+            total_eval_steps += time_step
 
-        plt.plot(time_steps_list, rewards_list, label = f"Eval seed {eval_seed}")
+            # model = SAC.load(model_filename, env=env)
+            rewards_env = []
+            rewards, std_dev_rewards, decomposed_rewards = evaluate_policy(model, env, n_eval_episodes=1) #, render=True)
+            data['decomposed_rewards'].append(decomposed_rewards)
+            data['reward'].append(rewards)
+            time_step_from_name = model_file.strip("_")[-1]
+            data['timesteps'].append(time_step_from_name)
+            rewards_env.append(rewards)
+            print(f"EVAL REWARD WITH SEED {eval_seed}")
+            print(rewards_env)
 
-    plt.xlabel("Number of environment interactions")
-    plt.ylabel("Reward Value")
-    plt.title("Number of Environment Interactions vs Reward Value")
-    plt.legend()
-    plt.show()
+            time_steps_list.append(total_eval_steps)
+            rewards_list.append(rewards_env)
+
+    #     plt.plot(time_steps_list, rewards_list, label = f"Eval seed {eval_seed}")
+
+    # plt.xlabel("Number of environment interactions")
+    # plt.ylabel("Reward Value")
+    # plt.title("Number of Environment Interactions vs Reward Value")
+    # plt.legend()
+    # plt.show()
+    df = pd.DataFrame(data)
+    df.to_pickle('results.pkl')
 
 def train():
     num_envs = 8
